@@ -1,64 +1,51 @@
-
 import os
-import base64
-from pathlib import Path
 from dotenv import load_dotenv
-import resend
+from fastapi_mail import FastMail, MessageSchema, ConnectionConfig
 
 load_dotenv()
 
 
-async def send_email(
-    email: str,
-    body: str,
-    attachments: list[str] | None = None
-):
-    api_key = os.getenv("RESEND_API_KEY")
+async def send_email(email: str, body: str, attachments: list[str] | None = None):
 
-    if not api_key:
-        raise RuntimeError("RESEND_API_KEY is not configured.")
+    username = os.getenv("MAIL_USERNAME")
+    password = os.getenv("MAIL_PASSWORD")
+    mail_from = os.getenv("MAIL_FROM")
 
-    resend.api_key = api_key
+    if not username or not password or not mail_from:
+        raise RuntimeError("Email configuration is not fully set.")
 
-    sender = os.getenv(
-        "RESEND_FROM",
-        "onboarding@resend.dev"
+    conf = ConnectionConfig(
+        MAIL_USERNAME=username,
+        MAIL_PASSWORD=password,
+        MAIL_FROM=mail_from,
+        MAIL_PORT=int(os.getenv("MAIL_PORT", "587")),
+        MAIL_SERVER=os.getenv("MAIL_SERVER", "smtp.gmail.com"),
+        MAIL_STARTTLS=os.getenv("MAIL_STARTTLS", "True").lower() in ("true", "1", "yes"),
+        MAIL_SSL_TLS=os.getenv("MAIL_SSL_TLS", "False").lower() in ("true", "1", "yes"),
+        USE_CREDENTIALS=True,
+        VALIDATE_CERTS=True,
     )
 
-    email_attachments = []
+    message = MessageSchema(
+        subject="Monthly Expense Report",
+        recipients=[email],
+        body=body,
+        subtype="html",
+        attachments=attachments or [],
+    )
 
-    for file_path in attachments or []:
-        path = Path(file_path)
+    # Debug prints
+    print("USERNAME:", username)
+    print("PASSWORD LENGTH:", len(password))
+    print("MAIL_FROM:", mail_from)
+    print("MAIL_SERVER:", os.getenv("MAIL_SERVER"))
+    print("MAIL_PORT:", os.getenv("MAIL_PORT"))
 
-        if not path.is_file():
-            raise FileNotFoundError(
-                f"Email attachment not found: {path}"
-            )
-
-        encoded_file = base64.b64encode(
-            path.read_bytes()
-        ).decode("utf-8")
-
-        email_attachments.append({
-            "filename": path.name,
-            "content": encoded_file,
-        })
-
-    params = {
-        "from": sender,
-        "to": [email],
-        "subject": "Monthly Expense Report",
-        "html": body,
-    }
-
-    if email_attachments:
-        params["attachments"] = email_attachments
+    fm = FastMail(conf)
 
     try:
-        result = await resend.Emails.send_async(params)
-        print("Email sent successfully:", result)
-        return result
-
+        print("About to send email...")
+        await fm.send_message(message)
+        print("Email sent successfully!")
     except Exception as e:
-        print("RESEND EMAIL ERROR:", repr(e))
-        raise
+        print("EMAIL ERROR:", str(e))
