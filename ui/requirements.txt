@@ -11,3 +11,4 @@ pandas
 matplotlib
 reportlab
 itsdangerous
+resend[async]

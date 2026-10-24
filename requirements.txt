@@ -12,3 +12,4 @@ matplotlib
 reportlab
 itsdangerous
 python-dotenv
+resend[async]
