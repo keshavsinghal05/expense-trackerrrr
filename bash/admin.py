@@ -27,6 +27,7 @@ Security rules applied everywhere in this file:
 """
 from datetime import date, datetime
 from typing import Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
@@ -211,31 +212,63 @@ def _parse_date(value: Optional[str]) -> Optional[date]:
 # =========================================================
 # PAGE HELPERS
 # =========================================================
+def _forbidden() -> HTMLResponse:
+    return HTMLResponse(
+        "<h3>403 - Administrators only</h3><a href='/ui/dashboard'>Back to your dashboard</a>",
+        status_code=403,
+    )
+
+
+def _safe_admin_path(value: str) -> str:
+    """Only ever redirect back to a page inside /admin on this site."""
+    if value and value.startswith("/admin") and "//" not in value and "\\" not in value:
+        return value
+    return "/admin"
+
+
 def _admin_page_user(request: Request, db: Session):
-    """Returns (admin_user, None) or (None, response_to_return)."""
-    user = user_from_token(db, request.cookies.get("access_token"))
-    if not user:
-        return None, RedirectResponse("/ui/refresh", status_code=302)
-    if not user.is_admin:
-        return None, HTMLResponse(
-            "<h3>403 - Administrators only</h3><a href='/ui/dashboard'>Back to your dashboard</a>",
-            status_code=403,
-        )
-    return user, None
+    """
+    Returns (admin_user, None) or (None, response_to_return).
+
+    Uses ONLY the separate admin cookie, so a normal user logging in or out in
+    another tab of the same browser does not affect this admin session.
+    """
+    user = user_from_token(db, request.cookies.get(auth.ADMIN_ACCESS_COOKIE))
+    if user:
+        # Re-checked on every request: a demoted/disabled admin loses access immediately.
+        return (user, None) if user.is_admin else (None, _forbidden())
+
+    here = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+    if request.method != "GET":
+        here = "/admin/users" if "/users" in request.url.path else "/admin"
+
+    # Admin session expired: renew it from the admin refresh cookie.
+    if request.cookies.get(auth.ADMIN_REFRESH_COOKIE):
+        return None, RedirectResponse(f"/admin/refresh?next={quote(here)}", status_code=302)
+
+    # Logged in on the normal site as an admin (e.g. from before this change):
+    # start an admin session from it.
+    normal_user = user_from_token(db, request.cookies.get("access_token"))
+    if normal_user and normal_user.is_admin:
+        return None, auth.set_admin_cookies(RedirectResponse(here, status_code=303), normal_user.id)
+    if normal_user:
+        return None, _forbidden()
+
+    return None, RedirectResponse("/ui/login", status_code=302)
 
 
 def _render(request: Request, name: str, admin: models.User, **context):
     flash = MESSAGES.get(request.query_params.get("msg", ""))
     context.update({
         "admin": admin,
-        "csrf_token": auth.csrf_token_for(request.cookies.get("access_token")),
+        "csrf_token": auth.csrf_token_for(request.cookies.get(auth.ADMIN_ACCESS_COOKIE)),
         "flash": flash,
     })
     return templates.TemplateResponse(request=request, name=name, context=context)
 
 
 def _check_csrf(request: Request, submitted: str) -> bool:
-    return auth.csrf_token_valid(request.cookies.get("access_token"), submitted)
+    return auth.csrf_token_valid(request.cookies.get(auth.ADMIN_ACCESS_COOKIE), submitted)
 
 
 def _back(request: Request, default: str, msg: str) -> RedirectResponse:
@@ -253,6 +286,35 @@ def _back(request: Request, default: str, msg: str) -> RedirectResponse:
         path = base + ("?" + kept if kept else "")
         sep = "&" if "?" in path else "?"
     return RedirectResponse(f"{path}{sep}msg={msg}", status_code=303)
+
+
+# =========================================================
+# ADMIN SESSION
+# =========================================================
+@router.get("/refresh")
+def admin_refresh(request: Request, next: str = "/admin", db: Session = Depends(get_db)):
+    """Issue a fresh admin session from the admin refresh cookie."""
+    token = request.cookies.get(auth.ADMIN_REFRESH_COOKIE)
+    user_id = auth.verify_refresh_token(token) if token else None
+    user = db.get(models.User, user_id) if user_id else None
+
+    if not user or not user.is_active or not user.is_admin:
+        return auth.clear_admin_cookies(RedirectResponse("/ui/login", status_code=302))
+
+    response = RedirectResponse(_safe_admin_path(next), status_code=302)
+    return auth.set_admin_cookies(response, user.id, remember_me=auth.refresh_token_is_remember_me(token))
+
+
+@router.get("/logout")
+def admin_logout(request: Request, db: Session = Depends(get_db)):
+    """End the admin session. Also logs out of the normal site if that is the same admin."""
+    response = auth.clear_admin_cookies(RedirectResponse("/ui/login", status_code=302))
+
+    admin_user = user_from_token(db, request.cookies.get(auth.ADMIN_ACCESS_COOKIE))
+    normal_user = user_from_token(db, request.cookies.get("access_token"))
+    if admin_user and normal_user and admin_user.id == normal_user.id:
+        auth.clear_auth_cookies(response)
+    return response
 
 
 # =========================================================

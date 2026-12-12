@@ -82,7 +82,12 @@ def login_user(
 
     target = "/admin" if user.is_admin else "/ui/dashboard"
     response = RedirectResponse(url=target, status_code=302)
-    return auth.set_auth_cookies(response, user.id, remember_me=remember_me)
+    auth.set_auth_cookies(response, user.id, remember_me=remember_me)
+    if user.is_admin:
+        # Separate admin-panel session (cookie only sent to /admin), so logging in
+        # as another user in a different tab won't log this admin out.
+        auth.set_admin_cookies(response, user.id, remember_me=remember_me)
+    return response
 
 
 # =========================

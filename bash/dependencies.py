@@ -18,7 +18,7 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
-from .auth import verify_token
+from .auth import verify_token, ADMIN_ACCESS_COOKIE
 from .database import get_db
 from . import models
 
@@ -67,7 +67,31 @@ def get_current_user_id(user: models.User = Depends(get_current_user)) -> int:
     return user.id
 
 
-def get_current_admin(user: models.User = Depends(get_current_user)) -> models.User:
-    if not user.is_admin:
-        raise HTTPException(status_code=403, detail="Administrator access required")
-    return user
+def get_current_admin(
+    request: Request,
+    token: Optional[str] = Depends(oauth2_scheme),
+    db: Session = Depends(get_db)
+) -> models.User:
+    """
+    Admin API access: a Bearer token, or else the separate admin-panel cookie,
+    or else the normal site cookie. The role is checked in the database.
+    """
+    if token:
+        candidates = [token]
+    else:
+        candidates = [request.cookies.get(ADMIN_ACCESS_COOKIE), request.cookies.get("access_token")]
+
+    found_user = None
+    for candidate in candidates:
+        user = user_from_token(db, candidate)
+        if user and user.is_admin:
+            return user
+        found_user = found_user or user
+
+    if found_user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    raise HTTPException(status_code=403, detail="Administrator access required")

@@ -12,7 +12,7 @@ def admin_client():
 
 
 def csrf(client):
-    return auth.csrf_token_for(client.cookies.get("access_token"))
+    return auth.csrf_token_for(client.cookies.get(auth.ADMIN_ACCESS_COOKIE))
 
 
 def test_anonymous_redirected_from_admin(anon):
@@ -182,3 +182,67 @@ def test_normal_user_cannot_delete_users():
     assert r.status_code == 403
     with SessionLocal() as db:
         assert db.get(models.User, victim) is not None
+
+
+def test_admin_session_survives_user_login_in_another_tab():
+    """Same browser (same cookie jar): admin in tab 1, a normal user logs in in tab 2."""
+    client = admin_client()
+    assert client.get("/admin/users").status_code == 200
+
+    # tab 2: a new person registers and logs in with the SAME browser
+    client.post("/ui/register", data={"username": "newbie", "email": "newbie@example.com",
+                                      "password": "password123", "confirm_password": "password123"})
+    r = client.post("/ui/login", data={"username": "newbie", "password": "password123"})
+    assert r.headers["location"] == "/ui/dashboard"
+    assert "newbie" in client.get("/ui/dashboard").text
+
+    # tab 1: refresh the admin page -> still admin, and the new user is listed
+    page = client.get("/admin/users")
+    assert page.status_code == 200
+    assert "newbie" in page.text
+    assert client.get("/admin/api/stats").json()["total_users"] == 2
+
+    # admin actions still work (CSRF tied to the admin session)
+    with SessionLocal() as db:
+        newbie_id = db.query(models.User).filter_by(username="newbie").one().id
+    r = client.post(f"/admin/users/{newbie_id}/disable", data={"csrf_token": csrf(client)})
+    assert "msg=disabled" in r.headers["location"]
+
+    # tab 2 logs out of the user site -> admin session unaffected
+    client.get("/ui/logout")
+    assert client.get("/admin").status_code == 200
+
+
+def test_admin_logout_ends_admin_session():
+    client = admin_client()
+    r = client.get("/admin/logout")
+    assert r.headers["location"] == "/ui/login"
+    r = client.get("/admin")
+    assert r.status_code == 302 and r.headers["location"] == "/ui/login"
+
+
+def test_expired_admin_access_is_renewed_from_admin_refresh_cookie():
+    client = admin_client()
+    client.cookies.delete(auth.ADMIN_ACCESS_COOKIE)
+    r = client.get("/admin/users?q=x")
+    assert r.status_code == 302 and r.headers["location"].startswith("/admin/refresh?next=")
+    r = client.get(r.headers["location"])
+    assert r.headers["location"] == "/admin/users?q=x"
+    assert client.get("/admin/users").status_code == 200
+
+
+def test_admin_refresh_rejects_open_redirect():
+    client = admin_client()
+    r = client.get("/admin/refresh", params={"next": "https://evil.example/admin"})
+    assert r.headers["location"] == "/admin"
+    r = client.get("/admin/refresh", params={"next": "//evil.example"})
+    assert r.headers["location"] == "/admin"
+
+
+def test_normal_user_cannot_forge_admin_session():
+    make_user("alice")
+    client, _ = login("alice")
+    # copy the normal token into the admin cookie name: role is still checked
+    client.cookies.set(auth.ADMIN_ACCESS_COOKIE, client.cookies.get("access_token"), path="/admin")
+    assert client.get("/admin").status_code == 403
+    assert client.get("/admin/refresh").headers["location"] == "/ui/login"

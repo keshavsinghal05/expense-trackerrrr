@@ -141,6 +141,41 @@ def clear_auth_cookies(response):
 
 
 # =========================
+# SEPARATE ADMIN SESSION
+# =========================
+# The admin panel uses its OWN cookies, sent by the browser only to /admin pages.
+# So when someone logs in (or out) as a normal user in another tab of the same
+# browser, the normal `access_token` cookie changes but the admin session does not:
+# the admin tab stays logged in and a refresh shows the new data.
+ADMIN_ACCESS_COOKIE = "admin_access_token"
+ADMIN_REFRESH_COOKIE = "admin_refresh_token"
+ADMIN_COOKIE_PATH = "/admin"
+
+
+def set_admin_cookies(response, user_id: int, remember_me: bool = False):
+    refresh_minutes = REMEMBER_ME_REFRESH_EXPIRE_MINUTES if remember_me else REFRESH_TOKEN_EXPIRE_MINUTES
+
+    access_token = create_access_token({"user_id": user_id})
+    refresh_token = create_refresh_token(
+        {"user_id": user_id, "remember": bool(remember_me)},
+        expires_minutes=refresh_minutes,
+    )
+
+    common = {"httponly": True, "secure": COOKIE_SECURE, "samesite": COOKIE_SAMESITE, "path": ADMIN_COOKIE_PATH}
+
+    response.set_cookie(key=ADMIN_ACCESS_COOKIE, value=access_token, max_age=COOKIE_TOKEN_MAX_AGE, **common)
+    response.set_cookie(key=ADMIN_REFRESH_COOKIE, value=refresh_token, max_age=refresh_minutes * 60, **common)
+
+    return response
+
+
+def clear_admin_cookies(response):
+    for name in (ADMIN_ACCESS_COOKIE, ADMIN_REFRESH_COOKIE):
+        response.delete_cookie(name, path=ADMIN_COOKIE_PATH, secure=COOKIE_SECURE, httponly=True, samesite=COOKIE_SAMESITE)
+    return response
+
+
+# =========================
 # CSRF PROTECTION FOR FORMS
 # =========================
 def csrf_token_for(access_token: Optional[str]) -> str:
