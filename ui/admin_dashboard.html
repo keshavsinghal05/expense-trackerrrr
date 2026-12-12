@@ -1,0 +1,123 @@
+{% extends "admin_base.html" %}
+{% set active = "dashboard" %}
+{% block title %}Dashboard{% endblock %}
+
+{% block content %}
+<h3 class="mb-3">Overview</h3>
+
+<div class="row g-3 mb-4">
+    {% for label, value in [
+        ("Total users", stats.total_users),
+        ("Active users", stats.active_users),
+        ("Disabled users", stats.disabled_users),
+        ("Admins", stats.admin_users),
+        ("Total expenses", stats.total_expenses),
+        ("Total spending", "%.2f"|format(stats.total_spending)),
+        ("This month", "%.2f"|format(stats.this_month_spending)),
+    ] %}
+    <div class="col-6 col-md-4 col-xl">
+        <div class="card stat-card h-100"><div class="card-body">
+            <div class="label">{{ label }}</div>
+            <div class="value">{{ value }}</div>
+        </div></div>
+    </div>
+    {% endfor %}
+</div>
+
+<div class="row g-3 mb-4">
+    <div class="col-lg-7">
+        <div class="card h-100"><div class="card-body">
+            <h5>Monthly spending</h5>
+            {% if monthly %}
+            <canvas id="monthlyChart" height="140"></canvas>
+            {% else %}<p class="text-muted">No data yet.</p>{% endif %}
+        </div></div>
+    </div>
+    <div class="col-lg-5">
+        <div class="card h-100"><div class="card-body">
+            <h5>Spending by category</h5>
+            {% if categories %}
+            <canvas id="categoryChart" height="200"></canvas>
+            {% else %}<p class="text-muted">No data yet.</p>{% endif %}
+        </div></div>
+    </div>
+</div>
+
+<div class="row g-3 mb-5">
+    <div class="col-lg-4">
+        <div class="card h-100"><div class="card-body">
+            <h5>Top spenders</h5>
+            <table class="table table-sm">
+                <thead><tr><th>User</th><th class="text-end">Expenses</th><th class="text-end">Total</th></tr></thead>
+                <tbody>
+                {% for u in top_users %}
+                <tr>
+                    <td><a href="/admin/expenses?username={{ u.username|urlencode }}">{{ u.username }}</a></td>
+                    <td class="text-end">{{ u.count }}</td>
+                    <td class="text-end">{{ "%.2f"|format(u.total) }}</td>
+                </tr>
+                {% else %}<tr><td colspan="3" class="text-muted">No data</td></tr>{% endfor %}
+                </tbody>
+            </table>
+        </div></div>
+    </div>
+    <div class="col-lg-4">
+        <div class="card h-100"><div class="card-body">
+            <h5>Monthly table</h5>
+            <table class="table table-sm">
+                <thead><tr><th>Month</th><th class="text-end">Expenses</th><th class="text-end">Total</th></tr></thead>
+                <tbody>
+                {% for m in monthly|reverse %}
+                <tr><td>{{ m.month }}</td><td class="text-end">{{ m.count }}</td><td class="text-end">{{ "%.2f"|format(m.total) }}</td></tr>
+                {% else %}<tr><td colspan="3" class="text-muted">No data</td></tr>{% endfor %}
+                </tbody>
+            </table>
+        </div></div>
+    </div>
+    <div class="col-lg-4">
+        <div class="card h-100"><div class="card-body">
+            <h5>Category table</h5>
+            <table class="table table-sm">
+                <thead><tr><th>Category</th><th class="text-end">Expenses</th><th class="text-end">Total</th></tr></thead>
+                <tbody>
+                {% for cat in categories %}
+                <tr>
+                    <td><a href="/admin/expenses?category={{ cat.category|urlencode }}">{{ cat.category }}</a></td>
+                    <td class="text-end">{{ cat.count }}</td>
+                    <td class="text-end">{{ "%.2f"|format(cat.total) }}</td>
+                </tr>
+                {% else %}<tr><td colspan="3" class="text-muted">No data</td></tr>{% endfor %}
+                </tbody>
+            </table>
+        </div></div>
+    </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script>
+    const monthly = {{ monthly|tojson }};
+    const categories = {{ categories|tojson }};
+
+    if (window.Chart && monthly.length) {
+        new Chart(document.getElementById("monthlyChart"), {
+            type: "bar",
+            data: {
+                labels: monthly.map(m => m.month),
+                datasets: [{ label: "Total spent", data: monthly.map(m => m.total), backgroundColor: "#0d6efd" }]
+            },
+            options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true } } }
+        });
+    }
+
+    if (window.Chart && categories.length) {
+        new Chart(document.getElementById("categoryChart"), {
+            type: "doughnut",
+            data: {
+                labels: categories.map(c => c.category),
+                datasets: [{ data: categories.map(c => c.total) }]
+            },
+            options: { plugins: { legend: { position: "bottom" } } }
+        });
+    }
+</script>
+{% endblock %}

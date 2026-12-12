@@ -2,18 +2,22 @@ import os
 
 from passlib.context import CryptContext
 from jose import JWTError, jwt
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from itsdangerous import URLSafeTimedSerializer
 from typing import Optional, Dict, Any
+import hashlib
+import hmac
 
-# Secret key and settings are configurable via environment variables.
-SECRET_KEY = os.getenv("SECRET_KEY", "supersecretkey123")
+from .config import SECRET_KEY, COOKIE_SECURE, COOKIE_SAMESITE
+
+# Token settings are configurable via environment variables.
+# SECRET_KEY comes from bash/config.py, which refuses an empty key in production.
 ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "60"))
 REFRESH_TOKEN_EXPIRE_MINUTES = int(os.getenv("REFRESH_TOKEN_EXPIRE_MINUTES", "1440"))
 REMEMBER_ME_REFRESH_EXPIRE_MINUTES = int(os.getenv("REMEMBER_ME_REFRESH_EXPIRE_MINUTES", str(7 * 24 * 60)))
 COOKIE_TOKEN_SALT = os.getenv("COOKIE_TOKEN_SALT", "login")
-COOKIE_TOKEN_MAX_AGE = int(os.getenv("COOKIE_TOKEN_MAX_AGE", "3600"))
+COOKIE_TOKEN_MAX_AGE = int(os.getenv("COOKIE_TOKEN_MAX_AGE", str(ACCESS_TOKEN_EXPIRE_MINUTES * 60)))
 
 serializer = URLSafeTimedSerializer(SECRET_KEY)
 
@@ -37,14 +41,27 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return pwd_context.verify(plain_password, hashed_password)
+    try:
+        return pwd_context.verify(plain_password, hashed_password)
+    except (ValueError, TypeError):
+        # Malformed hash in the database: treat as a failed login, never crash.
+        return False
+
+
+def dummy_verify() -> None:
+    """Spend the same time as a real check, so attackers can't tell which usernames exist."""
+    pwd_context.dummy_verify()
 
 
 # CREATE JWT TOKEN
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 def create_access_token(data: Dict[str, Any], expires_minutes: int = ACCESS_TOKEN_EXPIRE_MINUTES) -> str:
     to_encode = data.copy()
 
-    expire = datetime.utcnow() + timedelta(minutes=expires_minutes)
+    expire = _now() + timedelta(minutes=expires_minutes)
 
     to_encode.update({"exp": expire, "token_type": "access"})
 
@@ -56,7 +73,7 @@ def create_access_token(data: Dict[str, Any], expires_minutes: int = ACCESS_TOKE
 def create_refresh_token(data: Dict[str, Any], expires_minutes: int = REFRESH_TOKEN_EXPIRE_MINUTES) -> str:
     to_encode = data.copy()
 
-    expire = datetime.utcnow() + timedelta(minutes=expires_minutes)
+    expire = _now() + timedelta(minutes=expires_minutes)
 
     to_encode.update({"exp": expire, "token_type": "refresh"})
 
@@ -66,29 +83,76 @@ def create_refresh_token(data: Dict[str, Any], expires_minutes: int = REFRESH_TO
 
 
 # VERIFY JWT TOKEN
-def verify_token(token: str) -> Optional[int]:
+def _decode(token: str, expected_type: str) -> Optional[Dict[str, Any]]:
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-
-        if payload.get("token_type") != "access":
-            return None
-
-        user_id: Optional[int] = payload.get("user_id")
-        return user_id
-
     except JWTError:
         return None
+
+    if payload.get("token_type") != expected_type:
+        return None
+
+    if not isinstance(payload.get("user_id"), int):
+        return None
+
+    return payload
+
+
+def verify_token(token: str) -> Optional[int]:
+    payload = _decode(token, "access")
+    return payload["user_id"] if payload else None
 
 
 def verify_refresh_token(token: str) -> Optional[int]:
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+    payload = _decode(token, "refresh")
+    return payload["user_id"] if payload else None
 
-        if payload.get("token_type") != "refresh":
-            return None
 
-        user_id: Optional[int] = payload.get("user_id")
-        return user_id
+def refresh_token_is_remember_me(token: str) -> bool:
+    payload = _decode(token, "refresh")
+    return bool(payload and payload.get("remember"))
 
-    except JWTError:
-        return None
+
+# =========================
+# COOKIES
+# =========================
+def set_auth_cookies(response, user_id: int, remember_me: bool = False):
+    """Put fresh access + refresh tokens on the response as secure, httpOnly cookies."""
+    refresh_minutes = REMEMBER_ME_REFRESH_EXPIRE_MINUTES if remember_me else REFRESH_TOKEN_EXPIRE_MINUTES
+
+    access_token = create_access_token({"user_id": user_id})
+    refresh_token = create_refresh_token(
+        {"user_id": user_id, "remember": bool(remember_me)},
+        expires_minutes=refresh_minutes,
+    )
+
+    common = {"httponly": True, "secure": COOKIE_SECURE, "samesite": COOKIE_SAMESITE, "path": "/"}
+
+    response.set_cookie(key="access_token", value=access_token, max_age=COOKIE_TOKEN_MAX_AGE, **common)
+    response.set_cookie(key="refresh_token", value=refresh_token, max_age=refresh_minutes * 60, **common)
+
+    return response
+
+
+def clear_auth_cookies(response):
+    for name in ("access_token", "refresh_token"):
+        response.delete_cookie(name, path="/", secure=COOKIE_SECURE, httponly=True, samesite=COOKIE_SAMESITE)
+    return response
+
+
+# =========================
+# CSRF PROTECTION FOR FORMS
+# =========================
+def csrf_token_for(access_token: Optional[str]) -> str:
+    """
+    A form token tied to the current login. Another website can't read our
+    cookies, so it can't compute this value and can't forge admin form posts.
+    """
+    if not access_token:
+        return ""
+    return hmac.new(SECRET_KEY.encode(), f"csrf:{access_token}".encode(), hashlib.sha256).hexdigest()
+
+
+def csrf_token_valid(access_token: Optional[str], submitted: Optional[str]) -> bool:
+    expected = csrf_token_for(access_token)
+    return bool(expected) and bool(submitted) and hmac.compare_digest(expected, submitted)

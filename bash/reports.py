@@ -13,6 +13,9 @@ from . import models
 from .dependencies import get_current_user
 
 from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
+
+from ui.ui import remove_file
 
 from ui.pdf_reports import generate_pdf
 
@@ -62,7 +65,8 @@ def download_pdf(
     return FileResponse(
         file_path,
         media_type="application/pdf",
-        filename="expense_report.pdf"
+        filename="expense_report.pdf",
+        background=BackgroundTask(remove_file, file_path),
     )
 
 
@@ -134,7 +138,8 @@ def category_chart(
     return FileResponse(
         file_path,
         media_type="image/png",
-        filename="category_chart.png"
+        filename="category_chart.png",
+        background=BackgroundTask(remove_file, file_path),
     )
 
 
@@ -182,5 +187,6 @@ def monthly_chart(
     return FileResponse(
         file_path,
         media_type="image/png",
-        filename="monthly_chart.png"
+        filename="monthly_chart.png",
+        background=BackgroundTask(remove_file, file_path),
     )

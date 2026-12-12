@@ -11,9 +11,13 @@
 
     <h3>Add Expense</h3>
 
+    {% if error %}
+    <div class="alert alert-danger">{{ error }}</div>
+    {% endif %}
+
     <form method="post" action="/ui/add-expense">
 
-        <input class="form-control mb-2" name="amount" type="number" step="0.01" placeholder="Amount" required>
+        <input class="form-control mb-2" name="amount" type="number" step="0.01" min="0.01" placeholder="Amount" required>
 
         <input class="form-control mb-2" name="category" placeholder="Category" required>
 

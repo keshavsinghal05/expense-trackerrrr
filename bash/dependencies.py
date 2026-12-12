@@ -1,4 +1,20 @@
-from fastapi import Depends, HTTPException
+"""
+One place that decides "who is making this request?".
+
+Both the website (cookie `access_token`) and the JSON API
+(`Authorization: Bearer <token>` header) go through `user_from_token`, so the
+rules are always identical:
+  * the token must be a valid, unexpired ACCESS token,
+  * the user must still exist,
+  * the account must be active (not disabled by an admin).
+
+`get_current_admin` adds one more rule: role must be "admin".
+The role is read from the database on every request (not from the token), so
+disabling or demoting someone takes effect immediately.
+"""
+from typing import Optional
+
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
@@ -6,41 +22,52 @@ from .auth import verify_token
 from .database import get_db
 from . import models
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/users/login")
+# auto_error=False: a missing header is fine, we then fall back to the cookie.
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/users/login", auto_error=False)
 
 
-def get_current_user_id(token: str = Depends(oauth2_scheme)):
+def token_from_request(request: Request, bearer_token: Optional[str] = None) -> Optional[str]:
+    return bearer_token or request.cookies.get("access_token")
+
+
+def user_from_token(db: Session, token: Optional[str]) -> Optional[models.User]:
+    if not token:
+        return None
 
     user_id = verify_token(token)
-
     if user_id is None:
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid or expired token"
-        )
+        return None
 
-    return user_id
+    user = db.query(models.User).filter(models.User.id == user_id).first()
+    if not user or not user.is_active:
+        return None
+
+    return user
 
 
 def get_current_user(
-    token: str = Depends(oauth2_scheme),
+    request: Request,
+    token: Optional[str] = Depends(oauth2_scheme),
     db: Session = Depends(get_db)
-):
+) -> models.User:
 
-    user_id = verify_token(token)
+    user = user_from_token(db, token_from_request(request, token))
 
-    if user_id is None:
+    if user is None:
         raise HTTPException(
             status_code=401,
-            detail="Invalid or expired token"
+            detail="Invalid or expired token",
+            headers={"WWW-Authenticate": "Bearer"},
         )
 
-    user = db.query(models.User).filter(models.User.id == user_id).first()
+    return user
 
-    if not user:
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid or expired token"
-        )
 
+def get_current_user_id(user: models.User = Depends(get_current_user)) -> int:
+    return user.id
+
+
+def get_current_admin(user: models.User = Depends(get_current_user)) -> models.User:
+    if not user.is_admin:
+        raise HTTPException(status_code=403, detail="Administrator access required")
     return user
