@@ -63,6 +63,14 @@
                         <button class="btn btn-sm btn-outline-success" type="submit">Reactivate</button>
                     </form>
                 {% endif %}
+                {% if u.id != admin.id and u.role != 'admin' %}
+                    <form method="post" action="/admin/users/{{ u.id }}/delete" class="d-inline"
+                          data-username="{{ u.username }}" data-count="{{ u.expense_count }}"
+                          onsubmit="return confirm('Permanently delete user "' + this.dataset.username + '" and their ' + this.dataset.count + ' expense(s)? This cannot be undone.');">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <button class="btn btn-sm btn-danger" type="submit">Delete</button>
+                    </form>
+                {% endif %}
             </td>
         </tr>
     {% else %}

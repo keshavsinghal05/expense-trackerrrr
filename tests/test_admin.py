@@ -125,3 +125,60 @@ def test_demoted_admin_loses_access_immediately():
         db.query(models.User).filter_by(username="root").one().role = models.ROLE_USER
         db.commit()
     assert client.get("/admin/api/stats").status_code == 403
+
+
+def test_delete_user_removes_user_and_expenses():
+    client = admin_client()
+    uid = make_user("alice")
+    add_expense(uid, 10)
+    add_expense(uid, 20)
+    other = make_user("bob")
+    keep = add_expense(other, 5)
+
+    page = client.get("/admin/users")
+    assert f"/admin/users/{uid}/delete" in page.text
+
+    r = client.post(f"/admin/users/{uid}/delete", data={"csrf_token": csrf(client)})
+    assert r.status_code == 303 and "msg=user_deleted" in r.headers["location"]
+
+    with SessionLocal() as db:
+        assert db.get(models.User, uid) is None
+        assert db.query(models.Expense).filter_by(owner_id=uid).count() == 0
+        assert db.get(models.Expense, keep) is not None  # other users untouched
+    _, r = login("alice")
+    assert r.status_code == 401
+
+
+def test_delete_user_guards():
+    client = admin_client()
+    uid = make_user("alice")
+    other_admin = make_user("boss", role=models.ROLE_ADMIN)
+    with SessionLocal() as db:
+        root_id = db.query(models.User).filter_by(username="root").one().id
+
+    # no / wrong CSRF token
+    r = client.post(f"/admin/users/{uid}/delete", data={"csrf_token": "forged"})
+    assert "msg=csrf" in r.headers["location"]
+    # can't delete yourself or another admin
+    r = client.post(f"/admin/users/{root_id}/delete", data={"csrf_token": csrf(client)})
+    assert "msg=self_delete" in r.headers["location"]
+    r = client.post(f"/admin/users/{other_admin}/delete", data={"csrf_token": csrf(client)})
+    assert "msg=admin_delete" in r.headers["location"]
+    # admins get no delete button
+    page = client.get("/admin/users")
+    assert f"/admin/users/{other_admin}/delete" not in page.text
+
+    with SessionLocal() as db:
+        assert db.get(models.User, uid) is not None
+        assert db.get(models.User, other_admin) is not None
+        assert db.get(models.User, root_id) is not None
+
+
+def test_normal_user_cannot_delete_users():
+    victim = make_user("victim")
+    make_user("alice")
+    client, _ = login("alice")
+    r = client.post(f"/admin/users/{victim}/delete", data={"csrf_token": csrf(client)})
+    assert r.status_code == 403
+    with SessionLocal() as db:
+        assert db.get(models.User, victim) is not None

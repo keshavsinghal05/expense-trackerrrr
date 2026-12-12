@@ -54,6 +54,9 @@ MESSAGES = {
     "deleted": ("success", "Expense deleted."),
     "notfound": ("danger", "Item not found."),
     "csrf": ("danger", "Your form expired. Please try again."),
+    "user_deleted": ("success", "User and all their expenses were permanently deleted."),
+    "self_delete": ("danger", "You cannot delete your own account."),
+    "admin_delete": ("danger", "Administrators cannot be deleted from the website. Demote them first with: python -m bash.create_admin demote <username>"),
 }
 
 
@@ -329,6 +332,36 @@ def admin_enable_user(request: Request, user_id: int, csrf_token: str = Form("")
     user.is_active = True
     db.commit()
     return _back(request, "/admin/users", "enabled")
+
+
+@router.post("/users/{user_id}/delete")
+def admin_delete_user(request: Request, user_id: int, csrf_token: str = Form(""), db: Session = Depends(get_db)):
+    """
+    Permanently delete a NORMAL user and all of their expenses.
+
+    Guards: CSRF token required, you can't delete yourself, and admin accounts
+    can't be deleted here (demote them from the command line first), so a
+    stolen admin session can't wipe out the other administrators.
+    """
+    admin, deny = _admin_page_user(request, db)
+    if deny:
+        return deny
+    if not _check_csrf(request, csrf_token):
+        return _back(request, "/admin/users", "csrf")
+    if user_id == admin.id:
+        return _back(request, "/admin/users", "self_delete")
+
+    user = db.get(models.User, user_id)
+    if not user:
+        return _back(request, "/admin/users", "notfound")
+    if user.is_admin:
+        return _back(request, "/admin/users", "admin_delete")
+
+    # Expenses reference the user, so remove them first, then the user, in one transaction.
+    db.query(models.Expense).filter(models.Expense.owner_id == user.id).delete(synchronize_session=False)
+    db.delete(user)
+    db.commit()
+    return _back(request, "/admin/users", "user_deleted")
 
 
 @router.get("/expenses", response_class=HTMLResponse)
