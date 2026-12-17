@@ -23,6 +23,24 @@ Start command: `uvicorn bash.main:app --host 0.0.0.0 --port $PORT`
 Tables and the new columns (`role`, `is_active`, `created_at`) are created
 automatically on startup. Existing rows are kept; existing users become normal, active users.
 
+## Email reports for every user (Brevo)
+Resend's default sender (`onboarding@resend.dev`) can only email the Resend
+account owner, so other users' "Email PDF Report" fails. Brevo sends to any
+address for free (300/day) and needs no domain:
+
+1. Sign up at https://www.brevo.com (free plan).
+2. **Senders, domains & dedicated IPs → Senders → Add a sender**: add your Gmail
+   and click the confirmation link Brevo emails you.
+3. **SMTP & API → API keys → Generate a new API key** (starts with `xkeysib-`).
+4. In Render → Environment add:
+   - `BREVO_API_KEY` = the key
+   - `BREVO_SENDER_EMAIL` = the Gmail you verified in step 2
+   - `BREVO_SENDER_NAME` = `Expense Tracker` (optional)
+5. Redeploy. Each user's report goes only to their own registered email.
+
+Mail sent "from" a Gmail address through Brevo can land in Spam at first; ask
+users to mark it "Not spam". Problems are written to Render → Logs.
+
 ## 4. Create the first administrator
 There is no default admin and no way to become admin from the website.
 1. Register a normal account on the website.

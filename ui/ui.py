@@ -1,3 +1,4 @@
+import html
 import os
 import re
 from pathlib import Path
@@ -346,12 +347,18 @@ async def email_report(request: Request):
     file_path = generate_pdf(expenses)
 
     try:
+        # Always the logged-in user's OWN registered address: users can't send to anyone else.
         await send_email(
             user.email,
-            "<p>Hello,</p><p>Your expense report is attached.</p>",
+            f"<p>Hello {html.escape(user.username)},</p>"
+            f"<p>Your expense report ({len(expenses)} expenses) is attached as a PDF.</p>",
             attachments=[file_path]
         )
-        return HTMLResponse("Email sent successfully! <a href='/ui/dashboard'>Back to dashboard</a>")
+        return HTMLResponse(
+            f"Your report was emailed to <strong>{html.escape(user.email)}</strong>. "
+            "If you don't see it within a few minutes, check your Spam folder. "
+            "<a href='/ui/dashboard'>Back to dashboard</a>"
+        )
 
     except Exception:
         # Full details go to the server log only; users never see internal errors/keys.

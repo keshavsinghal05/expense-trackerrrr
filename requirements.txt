@@ -14,3 +14,4 @@ itsdangerous
 python-dotenv
 resend[async]
 psycopg2-binary
+httpx
